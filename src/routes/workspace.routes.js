@@ -20,6 +20,7 @@ const collectionPermissions = {
   heldOrders: ['orders'],
   claims: ['stock', 'suppliers'],
   stockMovements: ['stock', 'reports'],
+  stockAudits: ['stock', 'dailyClosing'],
   dailyClosings: ['dailyClosing', 'reports'],
   financeEntries: ['finance', 'reports', 'dailyClosing'],
   installments: ['customers', 'finance'],
