@@ -1058,7 +1058,6 @@ export function saveDailyRecord(database, input, actor = null) {
   const date = dateOf(input.date)
   if (!['opening', 'closing'].includes(input.type)) throw new Error('Daily record type must be opening or closing.')
   const type = input.type
-  if (type === 'closing') assertDueCustomerChequesUpdated(database, date)
   const branchId = normalizeBranchId(input.branchId)
   if (type === 'closing' && !database.dailyClosings.some((entry) => entry.date === date && entry.type === 'opening' && recordMatchesBranch(entry, branchId))) {
     throw new Error('Save the daily opening before recording the daily closing.')
