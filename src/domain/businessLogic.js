@@ -1065,7 +1065,7 @@ export function saveDailyRecord(database, input, actor = null) {
   }
   const [year, month, day] = date.split('-').map(Number)
   const isMonthEnd = Number.isInteger(day) && day === new Date(Date.UTC(year, month, 0)).getUTCDate()
-  const monthlyAudit = [...(database.stockAudits || [])].reverse().find((audit) => audit.period === 'monthly' && audit.periodKey === date.slice(0, 7) && audit.date === date)
+  const monthlyAudit = [...(database.stockAudits || [])].reverse().find((audit) => audit.period === 'monthly' && audit.periodKey === date.slice(0, 7) && String(audit.date || '').slice(0, 7) === date.slice(0, 7))
   const auditedCounts = new Map((monthlyAudit?.items || []).map((item) => [item.productId, Number(item.countedAvailable)]))
   const stockAuditIsCurrent = Boolean(monthlyAudit)
     && auditedCounts.size === database.products.length
