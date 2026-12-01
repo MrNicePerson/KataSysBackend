@@ -126,7 +126,7 @@ function addMovement(database, { productId, type, quantity, referenceId, date, n
 }
 
 function addPayment(database, payment) {
-  return [...database.payments, record('payment', { date: dateOf(payment.date), createdAt: now(), ...payment })]
+  return [...database.payments, record('payment', { ...payment, date: dateOf(payment.date), createdAt: now() })]
 }
 
 function validateSplits(total, payments) {
@@ -181,7 +181,7 @@ export function createSale(database, input, { actor = null } = {}) {
   const saleItems = saleInputs.map((item) => {
     const quantity = positiveQuantity(item.quantity)
     const product = getProduct(database.products, item)
-    const unitPrice = amountOf(item.price ?? item.unitPrice ?? product.salePrice)
+    const unitPrice = amountOf(item.price ?? item.unitPrice ?? (product.productType === 'tan' ? product.salePricePerMeter : product.salePrice))
     const reserved = Number(product.reservedQuantity || 0)
     if (Number(product.stockQuantity || 0) - reserved < quantity) throw new Error(`Not enough available stock for ${product.name}.`)
     if (product.productType === 'tan' && (!(Number(product.metersPerTan) > 0) || !(Number(product.salePricePerMeter) >= 0))) throw new Error('Tan stock is missing valid length or price details.')
@@ -1045,15 +1045,6 @@ export function recordStockCountAudit(database, input) {
   return { database: next, record: audit }
 }
 
-export function assertDueCustomerChequesUpdated(database, date) {
-  const finalStatuses = new Set(['Cleared', 'Paid by other method', 'Returned', 'Cancelled', 'Bounced', 'Bounced / Dishonoured', 'Replaced'])
-  const due = (database.cheques || []).filter(cheque => cheque.direction === 'received'
-    && cheque.partyType !== 'supplier'
-    && String(cheque.expectedClearanceDate || cheque.dueDate || '').slice(0, 10) === date
-    && !finalStatuses.has(cheque.status))
-  if (due.length) throw new Error('Update the status of customer cheques due on ' + date + ' before daily closing: ' + due.map(cheque => cheque.number || cheque.id).join(', ') + '. Mark cleared, returned/bounced, cancelled, replaced, or reschedule to the correct future date.')
-}
-
 export function saveDailyRecord(database, input, actor = null) {
   const date = dateOf(input.date)
   if (!['opening', 'closing'].includes(input.type)) throw new Error('Daily record type must be opening or closing.')
@@ -1471,6 +1462,9 @@ export function updateChequeStatus(database, chequeId, status, options = {}) {
   if (status === 'Cancelled' && !pendingStatuses.includes(previousStatus)) throw new Error('Only unresolved cheques can be cancelled.')
   if (status === 'Cleared' && !pendingStatuses.includes(previousStatus)) throw new Error(`Cannot clear a ${previousStatus.toLowerCase()} cheque.`)
   if (bounced && !pendingStatuses.includes(previousStatus) && previousStatus !== 'Cleared') throw new Error(`Cannot bounce a ${previousStatus.toLowerCase()} cheque.`)
+  // Replacing or rescheduling leaves the balance for a new cheque to carry. Doing it while
+  // this cheque still has its amount applied would credit the party a second time.
+  if (['Replaced', 'Rescheduled'].includes(status) && cheque.appliedToBalance) throw new Error(`Cannot ${status === 'Replaced' ? 'replace' : 'reschedule'} a cheque that has already settled its balance. Mark it returned first.`)
   const timestamp = now()
   const isOutsidePayment = status === 'Paid by other method'
   const previousOutsidePaid = Number(cheque.paidOutsideChequeAmount || 0)
@@ -1552,6 +1546,10 @@ export function updateChequeStatus(database, chequeId, status, options = {}) {
     if (cheque.partyType === 'customer' && cheque.partyId) next = { ...next, customers: updateBalance(next.customers, cheque.partyId, reversalAmount) }
     if (cheque.partyType === 'supplier' && cheque.partyId) next = { ...next, suppliers: updateBalance(next.suppliers, cheque.partyId, reversalAmount) }
     next = { ...next, cheques: next.cheques.map((entry) => entry.id === chequeId ? { ...entry, appliedToBalance: false } : entry), payments: reversalAmount ? addPayment(next, { type: 'cheque-reversal', method: 'cheque-returned', amount: reversalAmount, customerId: cheque.partyType === 'customer' ? cheque.partyId : undefined, supplierId: cheque.partyType === 'supplier' ? cheque.partyId : undefined, referenceId: cheque.referenceId, date: dateOf() }) : next.payments }
+  }
+  if (bounced && Number(updated.bankCharges || 0) > 0) {
+    const charge = record('expense', { category: 'Bank Charges', amount: Number(updated.bankCharges), date: updated.bounceDate, description: `Bounce charges for cheque ${cheque.number || cheque.id}`, paidTo: cheque.bank || '', method: 'bank', account: 'bank' })
+    next = { ...next, expenses: [charge, ...next.expenses] }
   }
   const auditDescription = isOutsidePayment ? `${isFullySettledOutside ? 'Cheque fully settled' : 'Partial cheque payment recorded'} · Rs. ${outsidePaymentAmount.toLocaleString()} by ${options.paymentMethod}` : `Cheque marked ${status.toLowerCase()}`
   const auditHistory = [...next.auditHistory, record('audit', { type: 'cheque-status', referenceId: cheque.id, description: `${auditDescription}${historyEntry.remarks ? `: ${historyEntry.remarks}` : ''}`, date: timestamp, userId: historyEntry.userId, userName: historyEntry.userName })]
