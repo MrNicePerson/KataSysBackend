@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import { createHash } from 'node:crypto'
 import { createEmptyDatabase, runDatabaseCommand } from '../domain/businessLogic.js'
 import { ARRAY_COLLECTIONS, OBJECT_KEYS, Meta, collectionModels } from '../models/documents.js'
 
@@ -194,9 +195,10 @@ function validateSnapshot(snapshot) {
   }
 }
 
-async function persistSnapshot(snapshot, session = null) {
+async function persistSnapshot(snapshot, session = null, baseline = null) {
   validateSnapshot(snapshot)
   const persistCollection = async (name) => {
+    if (baseline && JSON.stringify(snapshot[name] || []) === JSON.stringify(baseline[name] || [])) return
     const Model = collectionModels[name]
     await Model.deleteMany({}, session ? { session } : {})
     if (snapshot[name]?.length) await Model.insertMany(snapshot[name], { ordered: false, ...(session ? { session } : {}) })
@@ -266,10 +268,30 @@ function describeAuditType(type, description = '') {
   return { module, action }
 }
 
-export async function runCommand(command, input = {}, actor = null) {
+export async function runCommand(command, input = {}, actor = null, syncKey = '', syncRevision) {
   return withLock(async () => {
     const current = await loadSnapshot()
-    const result = runDatabaseCommand(current, command, input, { actor })
+    const syncOwner = String(actor?._id || actor?.id || '')
+    const syncFingerprint = createHash('sha256').update(JSON.stringify({ command, input })).digest('hex')
+    if (syncKey) {
+      if (!syncOwner || !/^[a-zA-Z0-9-]{16,100}$/.test(syncKey)) throw new Error('Invalid sync identity.')
+      const previous = (current.syncReceipts || []).find((entry) => entry.id === `${syncOwner}:${syncKey}`)
+      if (previous) {
+        if (previous.fingerprint !== syncFingerprint) throw new Error('This sync key belongs to a different operation.')
+        return previous.result
+      }
+      if (syncRevision == null || Number(syncRevision) !== Number(current.syncState?.revision || 0)) {
+        const error = new Error('Data changed since this form was loaded. Refresh and review the entry before saving again.')
+        error.syncRejected = true
+        throw error
+      }
+    }
+    const baseline = structuredClone(current)
+    let result
+    try { result = runDatabaseCommand(current, command, input, { actor }) }
+    catch (error) { error.syncRejected = true; throw error }
+    result.database.syncState = { revision: Number(current.syncState?.revision || 0) + 1 }
+    if (syncKey) result.database.syncReceipts = [...(current.syncReceipts || []), { id: `${syncOwner}:${syncKey}`, fingerprint: syncFingerprint, result: result.record }]
     if (actor && command !== 'restore-backup') {
       const previousIds = new Set((current.auditHistory || []).map((entry) => entry.id))
       result.database.auditHistory = result.database.auditHistory.map((entry) => {
@@ -278,7 +300,7 @@ export async function runCommand(command, input = {}, actor = null) {
         return { ...entry, module, action, userId: String(actor._id || actor.id || ''), userName: actor.name || '' }
       })
     }
-    if (command === 'bulk-recovery') {
+    if (command === 'bulk-recovery' && !syncKey) {
       await persistBulkRecovery(current, result.database)
     } else {
       const topologyType = mongoose.connection.getClient()?.topology?.description?.type
@@ -286,7 +308,7 @@ export async function runCommand(command, input = {}, actor = null) {
         const session = await mongoose.startSession()
         try {
           await session.withTransaction(async () => {
-            await persistSnapshot(result.database, session)
+            await persistSnapshot(result.database, session, baseline)
           })
           cache = result.database
         } catch (error) {
@@ -298,7 +320,7 @@ export async function runCommand(command, input = {}, actor = null) {
       } else {
         await Meta.create({ id: SNAPSHOT_JOURNAL_ID, value: current })
         try {
-          await persistSnapshot(result.database)
+          await persistSnapshot(result.database, null, baseline)
           await Meta.deleteOne({ id: SNAPSHOT_JOURNAL_ID })
         } catch (error) {
           cache = null

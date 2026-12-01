@@ -20,6 +20,7 @@ function modelFor(name) {
 }
 
 export const ARRAY_COLLECTIONS = [
+  'syncReceipts',
   'products',
   'tanTypes',
   'categories',
@@ -46,7 +47,7 @@ export const ARRAY_COLLECTIONS = [
   'bankBalanceRecords',
 ]
 
-export const OBJECT_KEYS = ['settings', 'business', 'counters']
+export const OBJECT_KEYS = ['settings', 'business', 'counters', 'syncState']
 
 export const collectionModels = Object.fromEntries(ARRAY_COLLECTIONS.map((name) => [name, modelFor(name)]))
 export const Meta = mongoose.models.Meta || mongoose.model('Meta', new mongoose.Schema({

@@ -9,7 +9,7 @@ export function send(res, data, status = 200) {
 export function mutate(command, { status = 201, input } = {}) {
   return asyncHandler(async (req, res) => {
     const payload = input ? input(req) : req.body || {}
-    const record = await runCommand(command, payload, req.user)
+    const record = await runCommand(command, payload, req.user, req.get('X-Sync-Key'), req.get('X-Sync-Revision'))
     try {
       await createActivityNotifications(command, record, req.user)
       await createStockLevelNotifications(command, record, req.user)

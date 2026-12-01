@@ -80,5 +80,5 @@ workspaceRouter.get('/', asyncHandler(async (req, res) => {
   database.business = hasPermission(req.user, 'settings', 'view') ? snapshot.business : {}
   database.counters = hasPermission(req.user, 'sales', 'view') || hasPermission(req.user, 'stock', 'view') ? snapshot.counters : {}
 
-  send(res, { user: publicUser(req.user), database, language: snapshot.settings.language === 'ur' ? 'ur' : 'en' })
+  send(res, { syncProtocolVersion: 2, syncRevision: Number(snapshot.syncState?.revision || 0), user: publicUser(req.user), database, language: snapshot.settings.language === 'ur' ? 'ur' : 'en' })
 }))
