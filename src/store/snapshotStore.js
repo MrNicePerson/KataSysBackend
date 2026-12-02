@@ -268,6 +268,37 @@ function describeAuditType(type, description = '') {
   return { module, action }
 }
 
+// Commands that only add a record. Nothing already saved is overwritten, the domain
+// re-checks stock, prices and balances against the live snapshot, and the sync key stops a
+// repeat, so another user's unrelated write must not block them. Anything that edits or
+// deletes an existing record is absent on purpose: there a stale form could undo someone
+// else's change, so it keeps the strict revision check. A command not listed here is
+// treated as an edit.
+const appendOnlyCommands = new Set([
+  'create-sale',
+  'receive-purchase',
+  'create-tan-type',
+  'account-payment',
+  'customer-balance-adjustment',
+  'expense',
+  'hold-order',
+  'create-customer',
+  'create-supplier',
+  'create-product',
+  'create-defective-stock',
+  'daily-record',
+  'create-bank-account',
+  'bank-transaction',
+  'create-claim',
+  'create-cheque',
+  'finance',
+  'create-installment',
+])
+
+export function requiresUnchangedData(command) {
+  return !appendOnlyCommands.has(command)
+}
+
 export async function runCommand(command, input = {}, actor = null, syncKey = '', syncRevision) {
   return withLock(async () => {
     const current = await loadSnapshot()
@@ -280,9 +311,11 @@ export async function runCommand(command, input = {}, actor = null, syncKey = ''
         if (previous.fingerprint !== syncFingerprint) throw new Error('This sync key belongs to a different operation.')
         return previous.result
       }
-      if (syncRevision == null || Number(syncRevision) !== Number(current.syncState?.revision || 0)) {
+      const revision = Number(current.syncState?.revision || 0)
+      if (requiresUnchangedData(command) && (syncRevision == null || Number(syncRevision) !== revision)) {
         const error = new Error('Data changed since this form was loaded. Refresh and review the entry before saving again.')
         error.syncRejected = true
+        error.syncRevision = revision
         throw error
       }
     }

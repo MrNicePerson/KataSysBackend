@@ -25,8 +25,9 @@ test('sync replay creates one account, rejects changed payload and isolates user
   assert.equal(tables.get('customers').length, 1)
   await assert.rejects(runCommand('create-customer', { ...payload, name: 'Changed' }, { id: 'user-a' }, key), /different operation/)
   assert.equal(tables.get('customers').length, 1)
-  await assert.rejects(runCommand('create-customer', { name: 'Other customer' }, { id: 'user-b' }, key, 0), /Data changed/)
-  await runCommand('create-customer', { name: 'Other customer' }, { id: 'user-b' }, key, 1)
+  // Adding a customer overwrites nothing, so a revision left behind by another user's
+  // write no longer blocks it; see syncConflictScope.test.js for what still does.
+  await runCommand('create-customer', { name: 'Other customer' }, { id: 'user-b' }, key, 0)
   assert.equal(tables.get('customers').length, 2)
   assert.equal(collectionModels.products.deleteMany.mock.callCount(), 0, 'unrelated stock collection is not rewritten')
 })
