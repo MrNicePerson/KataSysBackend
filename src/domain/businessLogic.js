@@ -15,6 +15,7 @@ export function createEmptyDatabase() {
     suppliers: [],
     sales: [],
     purchases: [],
+    purchaseOrders: [],
     returns: [],
     supplierReturns: [],
     payments: [],
@@ -1174,6 +1175,10 @@ export function runDatabaseCommand(database, command, input = {}, context = {}) 
       return createSale(database, { ...input, date: businessDate, branchId }, { actor: context.actor })
     }
     case 'receive-purchase': return receivePurchase(database, input)
+    case 'create-purchase-order': return createPurchaseOrder(database, input)
+    case 'receive-purchase-order': return receivePurchaseOrder(database, input)
+    case 'update-purchase-order': return updatePurchaseOrder(database, input)
+    case 'cancel-purchase-order': return cancelPurchaseOrder(database, input)
     case 'create-tan-type': return createTanType(database, input)
     case 'update-purchase': return updatePurchase(database, input)
     case 'customer-return': return processCustomerReturn(database, input)
@@ -2731,4 +2736,235 @@ export function bankSummary(database, date) {
   const transfers = (database.financeEntries || []).filter((entry) => sameDate(entry) && entry.type === 'transfer').reduce((sum, entry) => sum + Number(entry.amount || 0), 0)
   const capital = (database.financeEntries || []).filter((entry) => sameDate(entry) && entry.type === 'capital').reduce((sum, entry) => sum + Number(entry.amount || 0), 0)
   return { date: date || 'all', bankIn, bankOut, transfers, capital, netBank: bankIn + capital - bankOut - transfers }
+}
+
+// ---------------------------------------------------------------------------
+// Purchase orders: goods asked for but not yet in the shop.
+//
+// An order is a record of intent, so on its own it owes the supplier nothing and touches no
+// stock. Two things can happen to it. Money paid up front goes through the ordinary supplier
+// payment, so the drawer, the bank and the cheque register all see it exactly as they would
+// any other payment. Goods that arrive go through receivePurchase, the same path the Receive
+// stock screen uses, so the batch number, the supplier's due, the stock and the stock
+// movements are all written once by the code that already owns them.
+// ---------------------------------------------------------------------------
+
+const orderLineTotal = (item) => (Number(item.orderedQty) || 0) * (Number(item.unitPrice) || 0)
+const orderLineSettled = (item) => Number(item.receivedQty || 0) + Number(item.damagedQty || 0)
+
+function purchaseOrderLines(database, items, previous = []) {
+  if (!Array.isArray(items) || items.length === 0) throw new Error('Add at least one item to the purchase order.')
+  const byLine = new Map(previous.map((item) => [item.lineId, item]))
+  return items.map((item) => {
+    const existingLine = item.lineId ? byLine.get(item.lineId) : null
+    if (item.lineId && previous.length && !existingLine) throw new Error('An item on this order could not be found.')
+    const orderedQty = positiveQuantity(item.orderedQty ?? item.quantity)
+    const product = item.productId ? database.products.find((entry) => entry.id === item.productId) : null
+    if (item.productId && !product) throw new Error('A product on this order could not be found.')
+    const productName = String(item.productName ?? product?.name ?? existingLine?.productName ?? '').trim()
+    if (!productName) throw new Error('Every order line needs an item name.')
+    // Goods already in the shop cannot be un-ordered: the ordered quantity may only be
+    // lowered as far as what has already arrived against that line.
+    if (existingLine && orderedQty < orderLineSettled(existingLine)) {
+      throw new Error(`${productName} already has ${orderLineSettled(existingLine)} received or damaged, so it cannot be ordered down to ${orderedQty}.`)
+    }
+    return {
+      lineId: existingLine?.lineId || item.lineId || makeId('order-line'),
+      productId: product?.id || existingLine?.productId || null,
+      productName,
+      code: String(item.code ?? item.articleNumber ?? product?.code ?? existingLine?.code ?? '').trim(),
+      brandName: String(item.brandName ?? product?.brandName ?? existingLine?.brandName ?? '').trim(),
+      productType: item.productType || product?.productType || existingLine?.productType || 'suit',
+      tanType: item.tanType || product?.tanType || existingLine?.tanType || '',
+      unit: String(item.unit || existingLine?.unit || 'Thaan').trim(),
+      unitPrice: amountOf(item.unitPrice ?? item.cost ?? existingLine?.unitPrice ?? 0),
+      salePrice: amountOf(item.salePrice ?? product?.salePrice ?? existingLine?.salePrice ?? 0),
+      orderedQty,
+      receivedQty: Number(existingLine?.receivedQty || 0),
+      damagedQty: Number(existingLine?.damagedQty || 0),
+      note: String(item.note ?? existingLine?.note ?? '').trim(),
+    }
+  })
+}
+
+const purchaseOrderStatus = (items, fallback) => {
+  const settled = items.every((item) => orderLineSettled(item) >= Number(item.orderedQty || 0))
+  if (settled) return 'completed'
+  return items.some((item) => orderLineSettled(item) > 0) ? 'partial' : fallback || 'ordered'
+}
+
+function payAdvance(database, order, advance) {
+  const cash = amountOf(advance?.cash || 0)
+  const bank = amountOf(advance?.bank || 0)
+  const cheque = amountOf(advance?.cheque || 0)
+  if (cash + bank + cheque <= 0) return { database, payment: null }
+  if (cash + bank + cheque > order.total + 0.005) throw new Error('The advance cannot be more than the value of the order.')
+  const paid = recordAccountPayment(database, {
+    accountType: 'supplier',
+    accountId: order.supplierId,
+    method: 'split',
+    payments: { cash, bank, cheque },
+    cheques: advance.cheques || [],
+    bankDetails: advance.bankDetails || null,
+    date: order.date,
+    referenceId: order.id,
+    note: String(advance.note || '').trim() || `Advance against ${order.orderNumber}`,
+    idempotencyKey: advance.idempotencyKey || '',
+  })
+  return { database: paid.database, payment: paid.record }
+}
+
+export function createPurchaseOrder(database, input) {
+  const supplier = database.suppliers.find((entry) => entry.id === input.supplierId)
+  if (!supplier) throw new Error('Choose a supplier for this purchase order.')
+  const items = purchaseOrderLines(database, input.items)
+  const orderNumber = nextDocumentNumber(database, 'purchaseOrders', 'PO')
+  const order = record('purchase-order', {
+    orderNumber,
+    supplierId: supplier.id,
+    supplier: supplier.name,
+    date: dateOf(input.date),
+    expectedDate: input.expectedDate ? dateOf(input.expectedDate) : '',
+    biltyNumber: String(input.biltyNumber ?? input.biltyNo ?? '').trim(),
+    note: String(input.note || '').trim(),
+    status: 'ordered',
+    items,
+    total: items.reduce((sum, item) => sum + orderLineTotal(item), 0),
+    receivingLogs: [],
+    advancePaymentIds: [],
+  })
+  let next = {
+    ...database,
+    purchaseOrders: [order, ...(database.purchaseOrders || [])],
+    counters: { ...database.counters, purchaseOrders: Number(database.counters?.purchaseOrders || 0) + 1 },
+  }
+  const { database: afterAdvance, payment } = payAdvance(next, order, input.advance)
+  next = afterAdvance
+  if (payment) {
+    next = { ...next, purchaseOrders: next.purchaseOrders.map((entry) => entry.id === order.id ? { ...entry, advancePaymentIds: [payment.id] } : entry) }
+  }
+  next = { ...next, auditHistory: addAudit(next, 'purchase-order', order.id, `Purchase order ${orderNumber} placed with ${supplier.name}`) }
+  return { database: next, record: next.purchaseOrders.find((entry) => entry.id === order.id) }
+}
+
+export function receivePurchaseOrder(database, input) {
+  const order = (database.purchaseOrders || []).find((entry) => entry.id === input.orderId)
+  if (!order) throw new Error('The purchase order could not be found.')
+  if (order.status === 'cancelled') throw new Error('This purchase order was cancelled.')
+  const arrivals = new Map()
+  for (const line of Array.isArray(input.items) ? input.items : []) {
+    const item = order.items.find((entry) => entry.lineId === (line.lineId || line.itemId))
+    if (!item) throw new Error('That item is not on this purchase order.')
+    const receivedQty = Number(line.receivedQty || 0)
+    const damagedQty = Number(line.damagedQty || 0)
+    if (receivedQty < 0 || damagedQty < 0) throw new Error('Received and damaged quantities cannot be negative.')
+    if (!receivedQty && !damagedQty) continue
+    if (orderLineSettled(item) + receivedQty + damagedQty > Number(item.orderedQty || 0) + 0.005) {
+      throw new Error(`More ${item.productName} is arriving than was ordered.`)
+    }
+    arrivals.set(item.lineId, { receivedQty, damagedQty })
+  }
+  if (!arrivals.size) throw new Error('Enter what arrived before saving.')
+
+  let next = database
+  let purchase = null
+  const arriving = order.items.filter((item) => (arrivals.get(item.lineId)?.receivedQty || 0) > 0)
+  if (arriving.length) {
+    const received = receivePurchase(next, {
+      supplierId: order.supplierId,
+      date: input.date,
+      padNumber: String(input.biltyNumber ?? order.biltyNumber ?? '').trim(),
+      items: arriving.map((item) => ({
+        productId: item.productId,
+        productName: item.productName,
+        code: item.code,
+        brandName: item.brandName,
+        productType: item.productType,
+        tanType: item.tanType,
+        quantity: arrivals.get(item.lineId).receivedQty,
+        unitCost: item.unitPrice,
+        salePrice: item.salePrice,
+      })),
+      payments: input.payments || {},
+      bankDetails: input.bankDetails || null,
+      cheques: input.cheques || [],
+      idempotencyKey: input.idempotencyKey || '',
+    })
+    next = received.database
+    purchase = received.record
+  }
+
+  // A line that had no product of its own now has one, created by the receiving above, so the
+  // next lot against the same line adds to that product instead of making another.
+  const productByLine = new Map()
+  if (purchase) arriving.forEach((item, index) => {
+    const line = (purchase.items || [])[index]
+    if (line?.productId) productByLine.set(item.lineId, line.productId)
+  })
+
+  const items = order.items.map((item) => {
+    const arrival = arrivals.get(item.lineId)
+    if (!arrival) return item
+    return {
+      ...item,
+      productId: item.productId || productByLine.get(item.lineId) || null,
+      receivedQty: Number(item.receivedQty || 0) + arrival.receivedQty,
+      damagedQty: Number(item.damagedQty || 0) + arrival.damagedQty,
+    }
+  })
+  const log = {
+    id: makeId('receiving-log'),
+    date: dateOf(input.date),
+    purchaseId: purchase?.id || '',
+    batchNumber: purchase?.batchNumber || '',
+    biltyNumber: String(input.biltyNumber ?? order.biltyNumber ?? '').trim(),
+    note: String(input.note || '').trim(),
+    items: [...arrivals.entries()].map(([lineId, value]) => ({ lineId, ...value })),
+  }
+  const updated = {
+    ...order,
+    items,
+    biltyNumber: String(input.biltyNumber ?? order.biltyNumber ?? '').trim(),
+    status: purchaseOrderStatus(items, order.status),
+    receivingLogs: [log, ...(order.receivingLogs || [])],
+  }
+  next = { ...next, purchaseOrders: next.purchaseOrders.map((entry) => entry.id === order.id ? updated : entry) }
+  next = { ...next, auditHistory: addAudit(next, 'purchase-order-received', order.id, `Stock received against ${order.orderNumber}`) }
+  return { database: next, record: updated }
+}
+
+export function updatePurchaseOrder(database, input) {
+  const order = (database.purchaseOrders || []).find((entry) => entry.id === input.orderId)
+  if (!order) throw new Error('The purchase order could not be found.')
+  if (order.status === 'completed') throw new Error('This purchase order is complete, so it can no longer be edited.')
+  if (order.status === 'cancelled') throw new Error('This purchase order was cancelled.')
+  const items = Array.isArray(input.items) && input.items.length ? purchaseOrderLines(database, input.items, order.items) : order.items
+  // Dropping a line that already has goods against it would lose that history.
+  for (const previous of order.items) {
+    if (orderLineSettled(previous) > 0 && !items.some((item) => item.lineId === previous.lineId)) {
+      throw new Error(`${previous.productName} has already arrived against this order, so it cannot be removed.`)
+    }
+  }
+  const updated = {
+    ...order,
+    items,
+    expectedDate: input.expectedDate === undefined ? order.expectedDate : input.expectedDate ? dateOf(input.expectedDate) : '',
+    biltyNumber: input.biltyNumber === undefined ? order.biltyNumber : String(input.biltyNumber).trim(),
+    note: input.note === undefined ? order.note : String(input.note).trim(),
+    total: items.reduce((sum, item) => sum + orderLineTotal(item), 0),
+    status: purchaseOrderStatus(items, order.status),
+  }
+  const next = { ...database, purchaseOrders: database.purchaseOrders.map((entry) => entry.id === order.id ? updated : entry) }
+  return { database: { ...next, auditHistory: addAudit(next, 'purchase-order-updated', order.id, `Purchase order ${order.orderNumber} updated`) }, record: updated }
+}
+
+export function cancelPurchaseOrder(database, input) {
+  const order = (database.purchaseOrders || []).find((entry) => entry.id === input.orderId)
+  if (!order) throw new Error('The purchase order could not be found.')
+  // Money and stock are never unwound from here. Reversing them silently is how a khata ends
+  // up disagreeing with the shop, so the user is sent to the screen that owns each of them.
+  if ((order.receivingLogs || []).length) throw new Error('Stock has already arrived against this order. Return it from the supplier return screen instead of deleting the order.')
+  if ((order.advancePaymentIds || []).length) throw new Error('An advance was paid against this order. Settle that payment with the supplier before deleting the order.')
+  const next = { ...database, purchaseOrders: database.purchaseOrders.filter((entry) => entry.id !== order.id) }
+  return { database: { ...next, auditHistory: addAudit(next, 'purchase-order-cancelled', order.id, `Purchase order ${order.orderNumber} deleted`) }, record: order }
 }

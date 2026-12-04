@@ -277,6 +277,8 @@ function describeAuditType(type, description = '') {
 const appendOnlyCommands = new Set([
   'create-sale',
   'receive-purchase',
+  'create-purchase-order',
+  'receive-purchase-order',
   'create-tan-type',
   'account-payment',
   'customer-balance-adjustment',

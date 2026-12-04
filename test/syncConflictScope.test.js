@@ -2,6 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { collectionModels, Meta } from '../src/models/documents.js'
 import { requiresUnchangedData, runCommand } from '../src/store/snapshotStore.js'
+// A sale needs the opening for the day it is dated, so these fixtures follow the shop's
+// own clock instead of a date written into the test.
+import { businessDateString } from '../src/domain/businessLogic.js'
+
+const today = businessDateString()
 
 // The snapshot is mocked in memory so nothing reaches a real database.
 function useMemoryStore(t) {
@@ -33,11 +38,11 @@ test('a sale saves even though another user wrote in the meantime', async (t) =>
     name: 'Malai Print Vol 1', article: 'MP-1', salePrice: 3900, stockQuantity: 46, averageCost: 3000,
   }, { id: 'user-a' }, keyFor('02'), 1)
 
-  await runCommand('daily-record', { type: 'opening', date: '2026-12-02', amount: 1000 }, { id: 'user-a' }, keyFor('04'), 2)
+  await runCommand('daily-record', { type: 'opening', date: today, amount: 1000 }, { id: 'user-a' }, keyFor('04'), 2)
 
   // The till still holds the revision from when the bill screen was opened.
   const sale = await runCommand('create-sale', {
-    date: '2026-12-02',
+    date: today,
     items: [{ productId: product.id, quantity: 24, price: 3900 }],
     payments: { cash: 93600 },
     idempotencyKey: keyFor('03'),
@@ -52,10 +57,10 @@ test('a stale sale is still refused when the stock has since been sold', async (
   const product = await runCommand('create-product', {
     name: 'Nureh Premier', article: 'NP-1', salePrice: 5100, stockQuantity: 5, averageCost: 4000,
   }, { id: 'user-a' }, keyFor('11'), 0)
-  await runCommand('daily-record', { type: 'opening', date: '2026-12-02', amount: 1000 }, { id: 'user-a' }, keyFor('13'), 1)
+  await runCommand('daily-record', { type: 'opening', date: today, amount: 1000 }, { id: 'user-a' }, keyFor('13'), 1)
 
   await assert.rejects(runCommand('create-sale', {
-    date: '2026-12-02',
+    date: today,
     items: [{ productId: product.id, quantity: 6, price: 5100 }],
     payments: { cash: 30600 },
     idempotencyKey: keyFor('12'),

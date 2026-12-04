@@ -25,6 +25,20 @@ purchasesRouter.get(['/next-batch', '/next-number'], (req, res) => {
   send(res, nextReceivingBatch(req.database, supplier, String(req.query.date || localDateString())))
 })
 
+// These sit above '/:id' so an order URL is never read as a delivery id.
+purchasesRouter.get('/orders', (req, res) => {
+  const { supplierId, status } = req.query
+  let rows = req.database.purchaseOrders || []
+  if (supplierId) rows = rows.filter((entry) => entry.supplierId === supplierId)
+  if (status) rows = rows.filter((entry) => entry.status === status)
+  send(res, rows)
+})
+
+purchasesRouter.post('/orders', mutate('create-purchase-order'))
+purchasesRouter.post('/orders/:id/receive', mutate('receive-purchase-order', { input: (req) => ({ ...req.body, orderId: req.params.id }) }))
+purchasesRouter.patch('/orders/:id', mutate('update-purchase-order', { status: 200, input: (req) => ({ ...req.body, orderId: req.params.id }) }))
+purchasesRouter.delete('/orders/:id', requirePermission('purchases', 'delete'), mutate('cancel-purchase-order', { status: 200, input: (req) => ({ orderId: req.params.id }) }))
+
 purchasesRouter.get('/:id', (req, res) => {
   const purchase = req.database.purchases.find((entry) => entry.id === req.params.id)
   if (!purchase) return res.status(404).json({ error: 'Purchase could not be found.' })

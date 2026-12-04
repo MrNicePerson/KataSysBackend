@@ -28,6 +28,7 @@ export const ARRAY_COLLECTIONS = [
   'suppliers',
   'sales',
   'purchases',
+  'purchaseOrders',
   'returns',
   'supplierReturns',
   'payments',
