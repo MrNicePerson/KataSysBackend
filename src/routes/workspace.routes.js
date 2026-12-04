@@ -12,6 +12,7 @@ const collectionPermissions = {
   suppliers: ['suppliers', 'stock', 'reports'],
   sales: ['sales', 'returns', 'customers', 'reports'],
   purchases: ['stock', 'suppliers', 'reports'],
+  purchaseOrders: ['stock', 'suppliers', 'reports'],
   returns: ['returns', 'customers', 'reports'],
   supplierReturns: ['stock', 'suppliers', 'reports'],
   payments: ['customers', 'suppliers', 'finance', 'reports', 'dailyClosing'],
