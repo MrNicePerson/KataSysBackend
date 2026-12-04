@@ -62,13 +62,34 @@ export async function loadSnapshot() {
   return snapshot
 }
 
+// Products are looked up twice for every received line: once by id, once by the purchase
+// and batch a line belongs to. Both used to scan the whole products array, so a reload cost
+// purchases x lines x products and grew with the square of the shop's history. These two
+// indexes answer the same two questions by key. A product created further down is added to
+// them straight away, so a later line sees exactly what a fresh scan would have seen.
+export function indexProducts(products = []) {
+  const byId = new Map()
+  const byBatch = new Map()
+  const add = (product) => {
+    byId.set(product.id, product)
+    const batch = String(product.batchNumber || '').trim().toLowerCase()
+    if (!byBatch.has(product.purchaseId)) byBatch.set(product.purchaseId, new Map())
+    const batches = byBatch.get(product.purchaseId)
+    const group = batches.get(batch)
+    if (group) group.push(product)
+    else batches.set(batch, [product])
+  }
+  for (const product of products) add(product)
+  const inBatch = (purchaseId, batch) => byBatch.get(purchaseId)?.get(batch) || []
+  return { byId, inBatch, add }
+}
+
 function reconcileReceivedStock(snapshot) {
   let changed = false
+  const lookup = indexProducts(snapshot.products || [])
   for (const purchase of snapshot.purchases || []) {
     for (const [index, item] of (purchase.items || []).entries()) {
-      const linkedProduct = item.productId
-        ? snapshot.products.find((product) => product.id === item.productId)
-        : null
+      const linkedProduct = item.productId ? lookup.byId.get(item.productId) : null
       if (linkedProduct) {
         // Restore Tan metadata only from an explicitly Tan-typed purchase line.
         // Keep any valid product values so later edits are never overwritten.
@@ -125,8 +146,7 @@ function reconcileReceivedStock(snapshot) {
       const itemCode = String(item.code || item.articleNumber || '').trim().toLowerCase()
       const itemName = String(item.productName || item.name || '').trim().toLowerCase()
       const itemBatch = String(item.batchNumber || purchase.batchNumber || '').trim().toLowerCase()
-      const candidates = snapshot.products.filter((product) => {
-        if (product.purchaseId !== purchase.id || String(product.batchNumber || '').trim().toLowerCase() !== itemBatch) return false
+      const candidates = lookup.inBatch(purchase.id, itemBatch).filter((product) => {
         const productCode = String(product.code || product.articleNumber || '').trim().toLowerCase()
         const productName = String(product.name || product.productName || '').trim().toLowerCase()
         return (!itemCode || productCode === itemCode) && (!itemName || productName === itemName)
@@ -169,6 +189,7 @@ function reconcileReceivedStock(snapshot) {
         buyPricePerMeter: Number(item.buyPricePerMeter || 0), salePricePerMeter: Number(item.salePricePerMeter || 0),
       })
       snapshot.products.push(product)
+      lookup.add(product)
       item.productId = product.id
       snapshot.stockMovements.push({
         id: `move-recovered-${purchase.id}-${item.lineId || index}`, productId: product.id,

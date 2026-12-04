@@ -7,6 +7,7 @@ import { connectDatabase } from './config/db.js'
 import { authRequired } from './middleware/auth.js'
 import { errorHandler, notFound } from './middleware/errorHandler.js'
 
+import compression from 'compression'
 import { authRouter } from './routes/auth.routes.js'
 import { adminRouter } from './routes/admin.routes.js'
 import { claimsRouter } from './routes/claims.routes.js'
@@ -70,6 +71,12 @@ app.use(
 // =====================================================
 // BODY PARSER
 // =====================================================
+
+// The workspace reply carries the whole shop, and it is JSON, which gzip shrinks several
+// times over. Nothing about the data changes; only the bytes on the wire. It sits above the
+// routes so every reply passes through it.
+app.use(compression())
+
 
 app.use(
   express.json({
