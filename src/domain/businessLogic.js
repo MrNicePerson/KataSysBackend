@@ -2755,7 +2755,7 @@ const orderLineSettled = (item) => Number(item.receivedQty || 0) + Number(item.d
 function purchaseOrderLines(database, items, previous = []) {
   if (!Array.isArray(items) || items.length === 0) throw new Error('Add at least one item to the purchase order.')
   const byLine = new Map(previous.map((item) => [item.lineId, item]))
-  return items.map((item) => {
+  const lines = items.map((item) => {
     const existingLine = item.lineId ? byLine.get(item.lineId) : null
     if (item.lineId && previous.length && !existingLine) throw new Error('An item on this order could not be found.')
     const orderedQty = positiveQuantity(item.orderedQty ?? item.quantity)
@@ -2779,12 +2779,26 @@ function purchaseOrderLines(database, items, previous = []) {
       unit: String(item.unit || existingLine?.unit || 'Thaan').trim(),
       unitPrice: amountOf(item.unitPrice ?? item.cost ?? existingLine?.unitPrice ?? 0),
       salePrice: amountOf(item.salePrice ?? product?.salePrice ?? existingLine?.salePrice ?? 0),
+      // Receiving builds the stock product out of these, so an order has to carry the same
+      // details a delivery does. Anything missing here would quietly create a product with
+      // no season or no Tan length when the goods arrive.
+      season: String(item.season ?? product?.season ?? existingLine?.season ?? '').trim(),
+      size: String(item.size ?? product?.size ?? existingLine?.size ?? '').trim(),
+      metersPerTan: Number(item.metersPerTan ?? product?.metersPerTan ?? existingLine?.metersPerTan ?? 0) || 0,
       orderedQty,
       receivedQty: Number(existingLine?.receivedQty || 0),
       damagedQty: Number(existingLine?.damagedQty || 0),
       note: String(item.note ?? existingLine?.note ?? '').trim(),
     }
   })
+  // Receiving refuses a Tan without its type and length, so an order that is missing them
+  // could be placed and then never received. It is caught here, while it can still be fixed.
+  for (const line of lines) {
+    if (line.productType !== 'tan') continue
+    if (!line.tanType) throw new Error(`${line.productName} is a Tan, so it needs a Tan type before it can be ordered.`)
+    if (!(line.metersPerTan > 0)) throw new Error(`${line.productName} needs its meters per Tan before it can be ordered.`)
+  }
+  return lines
 }
 
 const purchaseOrderStatus = (items, fallback) => {
@@ -2881,6 +2895,12 @@ export function receivePurchaseOrder(database, input) {
         brandName: item.brandName,
         productType: item.productType,
         tanType: item.tanType,
+        // Receiving names a Tan product after its Tan name, and works the per-meter prices
+        // out from the length, so the order has to hand both over.
+        tanName: item.productType === 'tan' ? item.productName : undefined,
+        metersPerTan: item.metersPerTan,
+        season: item.season,
+        size: item.size,
         quantity: arrivals.get(item.lineId).receivedQty,
         unitCost: item.unitPrice,
         salePrice: item.salePrice,

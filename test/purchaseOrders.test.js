@@ -139,3 +139,71 @@ test('an order is only deleted while nothing has been paid or received against i
   const received = receivePurchaseOrder(plain.database, { orderId: plain.record.id, date: '2026-12-05', items: [{ lineId: plain.record.items[0].lineId, receivedQty: 1 }] })
   assert.throws(() => cancelPurchaseOrder(received.database, { orderId: plain.record.id }), /supplier return screen/)
 })
+
+// An order is the promise of a delivery, so it has to carry everything a delivery carries.
+// Anything the order drops is lost for good once the goods arrive and the product is made.
+
+test('an order keeps the season, size and Tan length that receiving needs', () => {
+  const { database, supplier } = shopWithSupplier()
+  const { record } = createPurchaseOrder(database, {
+    supplierId: supplier.id,
+    items: [{ productName: 'Lawn Suit', code: 'LS-1', orderedQty: 10, unitPrice: 900, salePrice: 1300, season: 'Winter', size: 'M', brandName: 'Milli' }],
+  })
+  const [line] = record.items
+  assert.equal(line.season, 'Winter')
+  assert.equal(line.size, 'M')
+  assert.equal(line.brandName, 'Milli')
+  assert.equal(line.salePrice, 1300)
+})
+
+test('a Tan cannot be ordered without the details that receiving demands', () => {
+  const { database, supplier } = shopWithSupplier()
+  const tan = (extra) => () => createPurchaseOrder(database, {
+    supplierId: supplier.id,
+    items: [{ productName: 'Dhanak', code: 'D-1', orderedQty: 5, unitPrice: 2400, salePrice: 3000, productType: 'tan', ...extra }],
+  })
+  assert.throws(tan({}), /needs a Tan type/)
+  assert.throws(tan({ tanType: 'Cutdana' }), /meters per Tan/)
+  // With both in hand the order is accepted and remembers them.
+  const { record } = tan({ tanType: 'Cutdana', metersPerTan: 12 })()
+  assert.equal(record.items[0].tanType, 'Cutdana')
+  assert.equal(record.items[0].metersPerTan, 12)
+})
+
+test('a Tan order can actually be received, and the product keeps its Tan details', () => {
+  const { database, supplier } = shopWithSupplier()
+  const placed = createPurchaseOrder(database, {
+    supplierId: supplier.id,
+    items: [{ productName: 'Dhanak', code: 'D-1', orderedQty: 5, unitPrice: 2400, salePrice: 3600, productType: 'tan', tanType: 'Cutdana', metersPerTan: 12, season: 'Summer' }],
+  })
+  const received = receivePurchaseOrder(placed.database, {
+    orderId: placed.record.id, date: '2026-12-05',
+    items: [{ lineId: placed.record.items[0].lineId, receivedQty: 5 }],
+  })
+  const product = received.database.products.find((entry) => entry.code === 'D-1')
+  assert.ok(product, 'the goods became a stock product')
+  assert.equal(product.productType, 'tan')
+  assert.equal(product.tanType, 'Cutdana')
+  assert.equal(product.metersPerTan, 12)
+  assert.equal(product.season, 'Summer')
+  // Per-meter prices are worked out from the length, exactly as a delivery does it.
+  assert.equal(product.buyPricePerMeter, 200)
+  assert.equal(product.salePricePerMeter, 300)
+})
+
+test('a plain order passes the season and sale price on to the stock it becomes', () => {
+  const { database, supplier } = shopWithSupplier()
+  const placed = createPurchaseOrder(database, {
+    supplierId: supplier.id,
+    items: [{ productName: 'Lawn Suit', code: 'LS-1', orderedQty: 10, unitPrice: 900, salePrice: 1300, season: 'Winter', brandName: 'Milli' }],
+  })
+  const received = receivePurchaseOrder(placed.database, {
+    orderId: placed.record.id, date: '2026-12-05',
+    items: [{ lineId: placed.record.items[0].lineId, receivedQty: 4 }],
+  })
+  const product = received.database.products.find((entry) => entry.code === 'LS-1')
+  assert.equal(product.season, 'Winter')
+  assert.equal(product.brandName, 'Milli')
+  assert.equal(product.salePrice, 1300)
+  assert.equal(product.stockQuantity, 4)
+})
