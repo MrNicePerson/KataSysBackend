@@ -207,3 +207,52 @@ test('a plain order passes the season and sale price on to the stock it becomes'
   assert.equal(product.salePrice, 1300)
   assert.equal(product.stockQuantity, 4)
 })
+
+test('an advance can be part cash, part bank and several cheques at once', () => {
+  const { database, supplier } = shopWithSupplier()
+  const { database: after, record } = createPurchaseOrder(database, {
+    supplierId: supplier.id,
+    items: lines,
+    advance: {
+      cash: 5000, bank: 3000, cheque: 20000,
+      bankDetails: { bankName: 'HBL' },
+      cheques: [
+        { number: 'CH-1', bank: 'HBL', amount: 12000, issued: '2026-12-05', expectedClearanceDate: '2026-12-20' },
+        { number: 'CH-2', bank: 'UBL', amount: 8000, issued: '2026-12-05' },
+      ],
+    },
+  })
+  // Both cheques reach the register, pending, owed by the shop to the supplier.
+  const issued = after.cheques.filter((entry) => entry.referenceId === record.advancePaymentIds?.[0] || entry.party === 'Milli Fashion')
+  assert.equal(issued.length, 2, 'one register entry per cheque')
+  assert.deepEqual(issued.map((entry) => entry.number).sort(), ['CH-1', 'CH-2'])
+  assert.ok(issued.every((entry) => entry.status === 'Pending' && entry.direction === 'given'))
+  assert.equal(issued.reduce((sum, entry) => sum + entry.amount, 0), 20000)
+})
+
+test('the cheques on an advance must add up to the cheque part of it', () => {
+  const { database, supplier } = shopWithSupplier()
+  assert.throws(() => createPurchaseOrder(database, {
+    supplierId: supplier.id,
+    items: lines,
+    advance: {
+      cash: 0, bank: 0, cheque: 20000,
+      cheques: [{ number: 'CH-1', bank: 'HBL', amount: 12000, issued: '2026-12-05' }],
+    },
+  }), /add up to the cheque part/)
+})
+
+test('two cheques of the same number and bank are refused on one advance', () => {
+  const { database, supplier } = shopWithSupplier()
+  assert.throws(() => createPurchaseOrder(database, {
+    supplierId: supplier.id,
+    items: lines,
+    advance: {
+      cash: 0, bank: 0, cheque: 20000,
+      cheques: [
+        { number: 'CH-1', bank: 'HBL', amount: 10000, issued: '2026-12-05' },
+        { number: 'CH-1', bank: 'HBL', amount: 10000, issued: '2026-12-05' },
+      ],
+    },
+  }), /unique/)
+})
