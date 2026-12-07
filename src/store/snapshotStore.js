@@ -218,27 +218,35 @@ function validateSnapshot(snapshot) {
 
 async function persistSnapshot(snapshot, session = null, baseline = null) {
   validateSnapshot(snapshot)
+  const opts = session ? { session } : {}
   const persistCollection = async (name) => {
-    if (baseline && JSON.stringify(snapshot[name] || []) === JSON.stringify(baseline[name] || [])) return
+    const curr = snapshot[name] || []
+    const prev = baseline?.[name]
+    if (prev && curr === prev) return
     const Model = collectionModels[name]
-    await Model.deleteMany({}, session ? { session } : {})
-    if (snapshot[name]?.length) await Model.insertMany(snapshot[name], { ordered: false, ...(session ? { session } : {}) })
+    if (!prev) {
+      await Model.deleteMany({}, opts)
+      if (curr.length) await Model.insertMany(curr, { ordered: false, ...opts })
+      return
+    }
+    const prevMap = new Map(prev.map((doc) => [doc.id, doc]))
+    const currMap = new Map(curr.map((doc) => [doc.id, doc]))
+    const ops = []
+    for (const doc of curr) {
+      const old = prevMap.get(doc.id)
+      if (!old) ops.push({ insertOne: { document: doc } })
+      else if (doc !== old && JSON.stringify(doc) !== JSON.stringify(old)) ops.push({ replaceOne: { filter: { id: doc.id }, replacement: doc, upsert: true } })
+    }
+    const removedIds = prev.filter((doc) => !currMap.has(doc.id)).map((doc) => doc.id)
+    if (removedIds.length) ops.push({ deleteMany: { filter: { id: { $in: removedIds } } } })
+    if (ops.length) await Model.bulkWrite(ops, { ordered: false, ...opts })
   }
-  if (session) {
-    for (const name of ARRAY_COLLECTIONS) await persistCollection(name)
-    for (const key of OBJECT_KEYS) await Meta.replaceOne(
-      { id: key },
-      { id: key, value: snapshot[key] || {} },
-      { upsert: true, session },
-    )
-  } else {
-    for (const name of ARRAY_COLLECTIONS) await persistCollection(name)
-    for (const key of OBJECT_KEYS) await Meta.replaceOne(
-      { id: key },
-      { id: key, value: snapshot[key] || {} },
-      { upsert: true },
-    )
-  }
+  await Promise.all(ARRAY_COLLECTIONS.map(persistCollection))
+  await Promise.all(OBJECT_KEYS.map((key) => Meta.replaceOne(
+    { id: key },
+    { id: key, value: snapshot[key] || {} },
+    { upsert: true, ...opts },
+  )))
   if (!session) cache = snapshot
 }
 
