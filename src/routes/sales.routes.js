@@ -55,3 +55,8 @@ salesRouter.patch('/:id', mutate('update-sale-bill', {
   status: 200,
   input: (req) => ({ ...req.body, saleId: req.params.id }),
 }))
+
+salesRouter.delete('/:id', mutate('delete-sale', {
+  status: 200,
+  input: (req) => ({ saleId: req.params.id }),
+}))

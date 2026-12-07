@@ -1192,6 +1192,7 @@ export function runDatabaseCommand(database, command, input = {}, context = {}) 
     case 'settle-and-replace-cheque': return settleAndReplaceCheque(database, input, context.actor)
     case 'cheque-details': return updateChequeDetails(database, input, context.actor)
     case 'delete-cheque': return deletePendingCheque(database, input.chequeId, context.actor)
+    case 'delete-sale': return deleteSale(database, input.saleId)
     case 'hold-order': return recordHeldOrder(database, input)
     case 'release-held-order': return releaseHeldOrder(database, input.heldId, 'resumed')
     case 'discard-held-order': return releaseHeldOrder(database, input.heldId, 'discarded')
@@ -2401,6 +2402,39 @@ export function updateSaleReceiptDetails(database, input) {
     paymentDue,
   }
   return { database: { ...database, sales: database.sales.map((entry) => entry.id === sale.id ? updated : entry), auditHistory: addAudit(database, 'sale-receipt-update', sale.id, `Receipt details updated for ${sale.number}`) }, record: updated }
+}
+
+export function deleteSale(database, saleId) {
+  const sale = database.sales.find((entry) => entry.id === saleId)
+  if (!sale) throw new Error('Sale could not be found.')
+  if (database.returns.some((entry) => entry.saleId === saleId || entry.adjustmentSaleId === saleId)) {
+    throw new Error('A sale linked to returns cannot be deleted.')
+  }
+  const linkedCheques = database.cheques.filter((entry) => entry.sourceType === 'sale' && entry.referenceId === saleId)
+  if (linkedCheques.some((entry) => entry.status !== 'Pending')) {
+    throw new Error('A sale with non-pending cheques cannot be deleted.')
+  }
+  let products = database.products.map((product) => {
+    const sold = (sale.items || []).filter((item) => !item.isReturn && item.productId === product.id).reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+    return sold ? { ...product, stockQuantity: Number(product.stockQuantity || 0) + sold } : product
+  })
+  let customers = database.customers
+  if (sale.customerId && Number(sale.due || 0) > 0) {
+    customers = updateBalance(customers, sale.customerId, -Number(sale.due))
+  }
+  return {
+    database: {
+      ...database,
+      products,
+      customers,
+      sales: database.sales.filter((entry) => entry.id !== saleId),
+      payments: database.payments.filter((entry) => entry.referenceId !== saleId),
+      cheques: database.cheques.filter((entry) => !(entry.sourceType === 'sale' && entry.referenceId === saleId)),
+      stockMovements: database.stockMovements.filter((entry) => !(entry.type === 'sale' && entry.referenceId === saleId)),
+      auditHistory: addAudit(database, 'sale-delete', saleId, `Sale ${sale.number || saleId} deleted`),
+    },
+    record: sale,
+  }
 }
 
 export function updateSaleBill(database, input) {
