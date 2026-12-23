@@ -2440,20 +2440,30 @@ export function deleteSale(database, saleId) {
 export function updateSaleBill(database, input) {
   const sale = database.sales.find((entry) => entry.id === input.saleId)
   if (!sale) throw new Error('Sale could not be found.')
-  if ((sale.items || []).some((item) => item.isReturn || item.originalSaleId) || database.returns.some((entry) => entry.saleId === sale.id || entry.adjustmentSaleId === sale.id)) {
-    throw new Error('A bill linked to returns cannot be edited. Process a separate correction instead.')
+  const hasReturns = (sale.items || []).some((item) => item.isReturn || item.originalSaleId) || database.returns.some((entry) => entry.saleId === sale.id || entry.adjustmentSaleId === sale.id)
+  if (hasReturns) {
+    if (input.customerId !== undefined && input.customerId !== sale.customerId) throw new Error('Keep the original customer on a bill with linked returns.')
+    const submitted = input.items || []
+    const unchanged = submitted.length === sale.items.length && sale.items.every((item, index) => {
+      const row = submitted[index]
+      return row && row.lineId === item.lineId && Number(row.quantity) === Number(item.quantity)
+        && Number(row.price) === Number(item.price ?? item.unitPrice)
+    })
+    if (!unchanged || Number(input.discount ?? sale.discount ?? 0) !== Number(sale.discount || 0)) {
+      throw new Error('This bill has linked returns. You can change its payment method, but keep its items, quantities, rates and discount unchanged.')
+    }
   }
   if (!sale.payments || !['paid', 'credit'].includes(sale.status)) throw new Error('This bill has incomplete payment history and cannot be edited safely.')
   const originalItems = sale.items || []
   if (!originalItems.length) throw new Error('This bill has no saved items to reconcile safely.')
   if (!Array.isArray(input.items) || input.items.length === 0) throw new Error('A bill must keep at least one item. Add an item before saving.')
   const movements = database.stockMovements.filter((entry) => entry.type === 'sale' && entry.referenceId === sale.id)
-  if (movements.length !== originalItems.length) throw new Error('This bill has incomplete stock movement history and cannot be edited safely.')
-  if (movements.some((movement, index) => movement.productId !== originalItems[index].productId)) throw new Error('This bill has mismatched stock movement history and cannot be edited safely.')
+  if (!hasReturns && movements.length !== originalItems.length) throw new Error('This bill has incomplete stock movement history and cannot be edited safely.')
+  if (!hasReturns && movements.some((movement, index) => movement.productId !== originalItems[index].productId)) throw new Error('This bill has mismatched stock movement history and cannot be edited safely.')
   const itemByLine = new Map(originalItems.map((item) => [item.lineId, item]))
   if (itemByLine.size !== originalItems.length) throw new Error('This bill has duplicate item line history and cannot be edited safely.')
   const retainedLineIds = new Set()
-  const items = input.items.map((submitted) => {
+  const items = hasReturns ? originalItems : input.items.map((submitted) => {
     const lineId = String(submitted.lineId || '').trim()
     const quantity = positiveQuantity(submitted.quantity)
     const price = amountOf(submitted.price)
@@ -2481,10 +2491,10 @@ export function updateSaleBill(database, input) {
       lineTotal: quantity * (product.productType === 'tan' ? Number(product.metersPerTan) : 1) * price,
     }
   })
-  const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0)
+  const subtotal = hasReturns ? sale.subtotal : items.reduce((sum, item) => sum + item.lineTotal, 0)
   const discount = amountOf(input.discount ?? sale.discount ?? 0)
   if (discount > subtotal) throw new Error('Discount cannot exceed the subtotal.')
-  const total = subtotal - discount
+  const total = hasReturns ? sale.total : subtotal - discount
   const paymentInput = input.payments ?? sale.payments
   const cash = amountOf(paymentInput?.cash ?? 0)
   const bank = amountOf(paymentInput?.bankTransfer ?? paymentInput?.bank ?? 0)
@@ -2523,7 +2533,7 @@ export function updateSaleBill(database, input) {
   const newByProduct = new Map()
   for (const item of originalItems) oldByProduct.set(item.productId, (oldByProduct.get(item.productId) || 0) + Number(item.quantity || 0))
   for (const item of items) newByProduct.set(item.productId, (newByProduct.get(item.productId) || 0) + item.quantity)
-  for (const [productId, quantity] of newByProduct) {
+  for (const [productId, quantity] of (hasReturns ? [] : newByProduct)) {
     const product = database.products.find((entry) => entry.id === productId)
     if (!product) throw new Error('A bill product could not be found.')
     const additionalQuantity = quantity - (oldByProduct.get(productId) || 0)
@@ -2632,7 +2642,7 @@ export function updateSaleBill(database, input) {
       expectedClearanceDate: String(chequeInput.dueDate ?? chequeInput.expectedClearanceDate ?? '').slice(0, 10), sourceType: 'sale', referenceId: sale.id, status: 'Pending',
     }), ...cheques]
   }
-  const next = { ...database, sales: database.sales.map((entry) => entry.id === sale.id ? updated : entry), products, customers, payments, cheques, stockMovements: [...retainedMovements, ...updatedMovements], auditHistory: addAudit(database, 'sale-bill-update', sale.id, `Bill ${sale.number} items, quantities, rates, customer or payment split updated`) }
+  const next = { ...database, sales: database.sales.map((entry) => entry.id === sale.id ? updated : entry), products: hasReturns ? database.products : products, customers, payments, cheques, stockMovements: hasReturns ? database.stockMovements : [...retainedMovements, ...updatedMovements], auditHistory: addAudit(database, 'sale-bill-update', sale.id, `Bill ${sale.number} items, quantities, rates, customer or payment split updated`) }
   return { database: next, record: updated }
 }
 
