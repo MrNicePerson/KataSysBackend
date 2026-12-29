@@ -61,16 +61,21 @@ export async function createStockLevelNotifications(command, record, actor) {
   const notifications = []
   const actorId = String(actor._id)
   const threshold = Math.max(0, Number(database.settings?.stockThreshold ?? 10))
+  // A stock count covers every product, so the open alerts are read in one query and closed
+  // in one update. Asking per product made that save wait on the database once per article.
+  const openAlerts = new Map()
+  const alerts = await Notification.find({ relatedType: 'stock-level', relatedId: { $in: products.map((product) => product.id) }, archivedAt: null }).select('_id recipientId relatedId state').lean()
+  for (const alert of alerts) {
+    if (openAlerts.has(alert.relatedId)) openAlerts.get(alert.relatedId).push(alert)
+    else openAlerts.set(alert.relatedId, [alert])
+  }
+  const closedAlertIds = []
   for (const product of products) {
     const quantity = Math.max(0, Number(product.stockQuantity || 0) - Number(product.reservedQuantity || 0))
     const state = stockLevelState(quantity, threshold)
-    const previous = await Notification.find({ relatedType: 'stock-level', relatedId: product.id, archivedAt: null }).sort({ createdAt: -1 }).lean()
-    if (state === 'normal') {
-      if (previous.length) await Notification.updateMany({ _id: { $in: previous.map(({ _id }) => _id) } }, { $set: { archivedAt: new Date() } })
-      continue
-    }
-    const stale = previous.filter((notification) => notification.state !== state)
-    if (stale.length) await Notification.updateMany({ _id: { $in: stale.map(({ _id }) => _id) } }, { $set: { archivedAt: new Date() } })
+    const previous = openAlerts.get(product.id) || []
+    closedAlertIds.push(...previous.filter((notification) => notification.state !== state).map(({ _id }) => _id))
+    if (state === 'normal') continue
     const isOut = state === 'out'
     for (const user of users) {
       const recipientId = String(user._id)
@@ -96,6 +101,7 @@ export async function createStockLevelNotifications(command, record, actor) {
       })
     }
   }
+  if (closedAlertIds.length) await Notification.updateMany({ _id: { $in: closedAlertIds } }, { $set: { archivedAt: new Date() } })
   if (notifications.length) await Notification.bulkWrite(notifications.map((notification) => ({
     updateOne: {
       filter: { recipientId: notification.recipientId, eventKey: notification.eventKey },

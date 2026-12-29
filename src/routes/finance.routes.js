@@ -12,6 +12,7 @@ financeRouter.get('/expenses', (req, res) => {
 })
 
 financeRouter.post('/expenses', mutate('expense'))
+financeRouter.patch('/expenses/:id', mutate('update-expense', { status: 200, input: (req) => ({ ...req.body, expenseId: req.params.id }) }))
 financeRouter.get('/entries', (req, res) => {
   send(res, filterByDateRange(req.database.financeEntries, req.query.from, req.query.to))
 })

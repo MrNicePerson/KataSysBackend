@@ -275,7 +275,9 @@ export function withLock(work) {
 }
 
 function describeAuditType(type, description = '') {
-  const value = `${type} ${description}`.toLowerCase()
+  // An expense edit quotes the old and new text the shop typed, which can name a supplier or a
+  // sale. Only its type may decide where the entry is filed.
+  const value = (type === 'expense-update' ? type : `${type} ${description}`).toLowerCase()
   const module = value.includes('sale') ? 'Sales'
     : value.includes('purchase') || value.includes('receiv') ? 'Purchases'
       : value.includes('stock') || value.includes('product') ? 'Stock'
