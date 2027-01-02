@@ -66,6 +66,17 @@ export function assertSaleDayOpen(database, context = {}) {
   if (!status.canCreateSale) throw new Error(status.reason)
   return status
 }
+// A bill written in the pad on an earlier day and entered now keeps the day it was made. It does
+// not wait on that day's opening or closing: a finalized closing can never be deleted, so holding
+// the bill to it would leave the missed bill with no way in. Returns '' for an ordinary bill.
+export function saleBackdate(input, businessDate = businessDateString()) {
+  if (!input.backdate) return ''
+  const date = requireDate(input.backdate)
+  if (date > businessDate) throw new Error('A bill cannot be dated in the future.')
+  // Far older than any missed bill, so it is a slip in the year.
+  if (date < `${Number(businessDate.slice(0, 4)) - 1}${businessDate.slice(4)}`) throw new Error('A bill can be dated at most one year back.')
+  return date === businessDate ? '' : date
+}
 const dateOf = (value) => requireDate(value || localDateString())
 const amountOf = (value) => {
   const amount = Number(value)
@@ -169,6 +180,8 @@ export function createSale(database, input, { actor = null } = {}) {
     cheques: input.cheques || [],
     paymentPromises: (input.paymentPromises || []).filter((row) => row.dueDate || String(row.amount ?? '').trim()).map(({ dueDate, amount }) => ({ dueDate, amount: Number(amount) })),
     refundType: input.refundType || 'cash',
+    // Only when sent, so bills saved before this field existed still match their own replay.
+    ...(input.backdate ? { backdate: input.backdate } : {}),
   }) : ''
   if (idempotencyKey) {
     const existing = database.sales.find((sale) => sale.idempotencyKey === idempotencyKey)
@@ -382,7 +395,7 @@ export function createSale(database, input, { actor = null } = {}) {
   if (refundDue > 0 && refundType === 'cash') next = { ...next, payments: addPayment(next, { type: 'customer-refund', method: 'cash', amount: refundDue, customerId: sale.customerId, referenceId: sale.id, date: sale.date }) }
   if (split.bank > 0) next = { ...next, payments: addPayment(next, { type: 'customer-payment', method: 'bank', amount: split.bank, bankDetails, customerId: sale.customerId, referenceId: sale.id, date: sale.date }) }
   if (split.cheque > 0) next = { ...next, cheques: [...chequeEntries.map((entry) => record('cheque', { direction: 'received', partyType: 'customer', partyId: sale.customerId, party: sale.customer, ...entry, sourceType: 'sale', referenceId: sale.id, status: 'Pending' })), ...next.cheques] }
-  next = { ...next, counters: { ...next.counters, sale: (next.counters.sale || 0) + 1 }, auditHistory: addAudit(next, 'sale', sale.id, `Sale ${sale.number || sale.id} recorded`) }
+  next = { ...next, counters: { ...next.counters, sale: (next.counters.sale || 0) + 1 }, auditHistory: addAudit(next, 'sale', sale.id, `Sale ${sale.number || sale.id} recorded${input.backdate ? ` with bill date ${sale.date}` : ''}`) }
   return { database: next, record: sale }
 }
 
@@ -1171,8 +1184,9 @@ export function runDatabaseCommand(database, command, input = {}, context = {}) 
   switch (command) {
     case 'create-sale': {
       if (input.idempotencyKey && database.sales.some((sale) => sale.idempotencyKey === String(input.idempotencyKey).trim())) return createSale(database, input)
-      assertSaleDayOpen(database, { date: businessDate, branchId })
-      return createSale(database, { ...input, date: businessDate, branchId }, { actor: context.actor })
+      const backdate = saleBackdate(input, businessDate)
+      if (!backdate) assertSaleDayOpen(database, { date: businessDate, branchId })
+      return createSale(database, { ...input, date: backdate || businessDate, branchId }, { actor: context.actor })
     }
     case 'receive-purchase': return receivePurchase(database, input)
     case 'create-purchase-order': return createPurchaseOrder(database, input)
